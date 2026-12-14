@@ -264,6 +264,12 @@ cannot run in a powered-off VM — powering off is a complete channel denial.
   operator's own platform account from the operator workstation can auto-ban the workstation IP
   fleet-wide (netfilter warns then bans on threshold). Check the provider ban state and stale
   browser-saved credentials before assuming SSH problems.
+- **Notification-pipeline dedup can silently drop your own alerts**: outbox-style services
+  deduplicate email-kind jobs, sometimes with an INFINITE window for email ("one logical
+  delivery per message") — a producer with constant/missing Message-IDs then gets every
+  subsequent send suppressed forever, silently (state=suppressed, one INFO log, no metric).
+  When auditing a monitoring stack: count suppressed outbox jobs, and require alert-loss
+  counter/metric in the design review.
 - **Unanchored globs in wrappers**: a `*sftp-server*` case matches any command *containing* the
   string — your own audit commands become the failure.
 
