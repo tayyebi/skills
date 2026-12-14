@@ -239,6 +239,11 @@ cannot run in a powered-off VM — powering off is a complete channel denial.
 - **Alias double-delivery**: a recipient on multiple aliases gets deduplicated by the platform's
   duplicate sieve — "discard action" log lines are correct behavior, not filtering.
 - **Auditd limits**: shell builtins generate no events; args with spaces may render hex-encoded.
+- **Bayes poisoning of alert emails**: alert mails with raw log dumps (hundreds of argc/a0 lines,
+  hex-encoded args) are bayes-toxic — rspamd learns the format as spam and later alerts score
+  95% spam (delivered erratically or rejected). Fix: `rspamc learn_ham` on a clean sample of the
+  new format, keep alert bodies compact (cap dumps, strip hex), and if bayes keeps flipping,
+  add a rspamd settings-map rule to force-ham internal monitoring senders.
 - **Builtin blindness in acceptance testing**: testing the close-summary with `echo testing`
   alone proves nothing — builtins are invisible to auditd. Acceptance sessions need one builtin
   AND one exec'd binary canary, plus the transcript section asserted present.
