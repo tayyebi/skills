@@ -140,6 +140,7 @@ Turning bare hosts into a running fleet — distilled from an SSH-driven, multi-
 | [rolling-fleet-deploy](.agents/skills/rolling-fleet-deploy/SKILL.md) | Staggered rollout across a host matrix + post-deploy convergence gate |
 | [zero-config-secret-bootstrap](.agents/skills/zero-config-secret-bootstrap/SKILL.md) | A service self-mints its token on first boot and shares it via a volume |
 | [security-incident-investigation](.agents/skills/security-incident-investigation/SKILL.md) | Layered backdoor hunt on a possibly-compromised Linux host: persistence layers, timestamp forensics, login attribution, evidence preservation, removal vs rebuild |
+| [network-triggered-backdoor-detection](.agents/skills/network-triggered-backdoor-detection/SKILL.md) | Hunt dormant, network-triggered backdoors with no listening port: packet/raw sockets, capability review, XDP/TC/eBPF hooks, firewall port-knock patterns, persistence, and evidence-safe escalation |
 
 ### Testing & QA
 
