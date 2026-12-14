@@ -84,6 +84,13 @@ ls /etc/udev/rules.d/; ls /etc/initramfs-tools/hooks/ 2>/dev/null
 cat /etc/ld.so.preload 2>&1                                # absent = good
 find /usr/lib/python3* -name "*.pth" -path "*site-packages*" 2>/dev/null
 
+# guest-agent command journals — providers/hosts execute commands INTO VMs via qemu-ga;
+# the journal records every one (IoC hunts, /etc/shadow reads, retire flows)
+ls /etc/systemd/system/ | grep -iE 'qemu|ga\.service|vmtools|spice'
+systemctl is-active qemu-guest-agent qemu-ga 2>/dev/null
+journalctl -u qemu-guest-agent -u qemu-ga --no-pager 2>/dev/null | grep -E 'guest-exec called'
+ls /var/tmp/qga-retire* /run/qga* 2>/dev/null             # provider lifecycle automation leftovers
+
 # package integrity
 dpkg -V openssh-server sudo systemd bash coreutils util-linux login 2>&1 | grep -v "Permission denied"
 ```
@@ -196,6 +203,10 @@ journalctl --since "..." --until "..." --no-pager | grep -iE "clock|time change|
   only after operator/provider confirmation.
 - **Wrong host, wrong audit**: when auditing a fleet, confirm which server you're on before
   recording findings; one host's artifacts are not another's.
+- **Guest agents are a command channel from the hypervisor**: qemu-ga journals record every
+  `guest-exec` the host side ran into the VM (IoC hunts, `/etc/shadow` reads, retire flows).
+  Dismissing agent units as "normal VM agents" without reading their journal is the same
+  rationalization error as allowlist-filtered SUID sweeps. Check the journal on every VM.
 
 ## Checklist
 
@@ -204,6 +215,7 @@ journalctl --since "..." --until "..." --no-pager | grep -iE "clock|time change|
 - [ ] Full raw SUID inventory vs stock; capabilities; eBPF; modules vs stock; deleted-binary processes
 - [ ] PAM stacks, sudoers, sshd effective config, all authorized_keys, UID-0 and shell accounts
 - [ ] cron/at/systemd services+timers+sockets+paths, udev, dbus, initramfs hooks, profile.d, python `.pth`
+- [ ] Guest-agent journals (qemu-ga `guest-exec` history) reviewed
 - [ ] Every accepted login attributed (user, IP, key fingerprint); failures counted separately
 - [ ] Containers: diffs vs images, in-container processes/IoCs, webshells, service DB admins + data-layer rules
 - [ ] Timestamp forensics: birth/ctime correlated with package history; clock-shift ruled out
