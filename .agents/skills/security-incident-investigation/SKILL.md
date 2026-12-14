@@ -51,7 +51,12 @@ Workflow: **triage battery** (fast sweep) → **login attribution** → **deep d
    via journal continuity before trusting timestamps.
 6. **Shell/cloud TCP probes lie** (proxies complete handshakes). Probe ports from a trusted
    vantage point or via `ssh` itself.
-7. **Rebuild is the only certification.** Root access for months = assume tainted.
+7. **Trust nothing by default.** A plausible name is not verification: a unit called
+   `security-log-collector`, a 0700 root script, a "provider VM agent", or a hook that runs
+   `lint-staged` must still be read, hashed, journal-checked, and behavior-captured. Narratives
+   ("it's our EDR", "that's the backup", "the provider runs that") are claims, not evidence —
+   verify what the thing actually executes and does, then record who confirmed it and when.
+8. **Rebuild is the only certification.** Root access for months = assume tainted.
 
 ### Triage battery (fast sweep)
 
@@ -119,7 +124,7 @@ journalctl -u ssh --no-pager | grep -c "Accepted password"  # separate password 
 |---|---|
 | PAM | every `/etc/pam.d/*` for `pam_exec/pam_python/pam_sql`; stock Ubuntu stacks end in `pam_permit` (normal) |
 | sudoers | full file + sudoers.d; NOPASSWD users must exist |
-| systemd | services AND timers/sockets/paths/automounts/mounts; user units; generators; names vs stock |
+| systemd | services AND timers/sockets/paths/automounts/mounts; user units; generators. For EVERY custom unit: `systemctl cat UNIT` (read ExecStart, env, User), hash the referenced binaries/scripts, then read the unit's own journal — it is a behavioral record of what actually ran |
 | udev | `/etc/udev/rules.d/` for `RUN+=` |
 | dbus | `/etc/dbus-1/system.d/`, `/usr/share/dbus-1/system-services/` |
 | sysv | `/etc/rc*.d/S*` vs stock |
@@ -128,7 +133,29 @@ journalctl -u ssh --no-pager | grep -c "Accepted password"  # separate password 
 | processes | `ls -la /proc/[0-9]*/exe | grep deleted` — stock daemons pending post-upgrade restart are benign |
 | python | `.pth` files in site-packages |
 | shell | `/etc/profile.d/`, `/etc/bash.bashrc`, `~/.ssh/rc`, `~/.config/systemd` |
-| git | hooks (any non-`.sample`), config keys: `packObjectsHook`, `hooksPath`, `sshCommand`, `fsmonitor`, `pager`, `alias`, `filter.*`, `.gitattributes` smudge, `.gitmodules`, remote hosts |
+| git | hooks (any non-`.sample` AND every `core.hookspath` target — read full contents; a 57-byte hook can source another file), config keys: `packObjectsHook`, `hooksPath`, `sshCommand`, `fsmonitor`, `pager`, `alias`, `filter.*`, `.gitattributes` smudge, `.gitmodules`, remote hosts. Follow the execution chain: a hook calling `npx lint-staged` pulls a package-defined script — audit package.json scripts too |
+
+### Execution-behavior verification — trust nothing, dig in
+
+Listing a suspicious-named unit is not enough, and a *legitimate-sounding* unit is not safe.
+For every custom unit, hook, agent, or operator tool (EDR, monitoring, backup, collector,
+provider agent), run the five-step verification and record the result:
+
+1. **Read**: full unit file (`systemctl cat`), every ExecStart line, every script it calls
+   (follow the chain — a 57-byte hook sourcing `_/husky.sh` leads to package scripts).
+2. **Hash + attribute**: `md5sum`/`sha256sum` each executable/script; attribute to a package
+   (`dpkg -S` / `rpm -qf`) or to a named owner — unowned = suspect.
+3. **Read its journal**: `journalctl -u UNIT` is a behavioral record of what the thing actually
+   executed and contacted. A qemu-ga journal exposed a provider command channel; a milter,
+   collector, or "cleaning agent" journal will expose theirs.
+4. **Capture runtime side effects**: transient files in /run//var/tmp, outbound connections,
+   spawned children (race-read transient files the way login-staging hooks were exposed).
+5. **Operator confirmation, dated**: "that's ours" is recorded as *who confirmed, when* —
+   and re-verified after every update of that software.
+
+Concretely on a mail/panel host, this means even the operator's own tooling gets audited:
+the EDR agent, the log collector, the backup cron and its script, the firewall updater, the
+retire/lifecycle automation. Any of them is a persistence path if their owner was breached.
 
 ### Container-level sweep
 
@@ -203,6 +230,12 @@ journalctl --since "..." --until "..." --no-pager | grep -iE "clock|time change|
   only after operator/provider confirmation.
 - **Wrong host, wrong audit**: when auditing a fleet, confirm which server you're on before
   recording findings; one host's artifacts are not another's.
+- **Plausible narrative is not verification**: "that's the security collector", "the provider
+  runs that agent", "it's just lint-staged" — every one of these claims must be verified by
+  reading the executable and its journal. Names are chosen precisely because they sound benign.
+- **Operator tooling is a persistence path**: EDR agents, backup scripts, monitoring relays,
+  provider lifecycle automation run as root with scheduled or event triggers. Audit them with
+  the same rigor as unknown binaries — their owner can be breached too.
 - **Guest agents are a command channel from the hypervisor**: qemu-ga journals record every
   `guest-exec` the host side ran into the VM (IoC hunts, `/etc/shadow` reads, retire flows).
   Dismissing agent units as "normal VM agents" without reading their journal is the same
@@ -216,6 +249,9 @@ journalctl --since "..." --until "..." --no-pager | grep -iE "clock|time change|
 - [ ] PAM stacks, sudoers, sshd effective config, all authorized_keys, UID-0 and shell accounts
 - [ ] cron/at/systemd services+timers+sockets+paths, udev, dbus, initramfs hooks, profile.d, python `.pth`
 - [ ] Guest-agent journals (qemu-ga `guest-exec` history) reviewed
+- [ ] Every custom unit: ExecStart read, referenced executables hashed, unit journal reviewed
+- [ ] Every non-sample git hook and hooksPath target read in full (execution chain followed)
+- [ ] Operator tooling (EDR, backup, monitoring, provider agents) audited with the five-step verification
 - [ ] Every accepted login attributed (user, IP, key fingerprint); failures counted separately
 - [ ] Containers: diffs vs images, in-container processes/IoCs, webshells, service DB admins + data-layer rules
 - [ ] Timestamp forensics: birth/ctime correlated with package history; clock-shift ruled out
