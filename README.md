@@ -139,6 +139,7 @@ Turning bare hosts into a running fleet — distilled from an SSH-driven, multi-
 | [build-once-deploy-everywhere](.agents/skills/build-once-deploy-everywhere/SKILL.md) | Build one SHA-tagged image, pull-and-run it identically on every host |
 | [rolling-fleet-deploy](.agents/skills/rolling-fleet-deploy/SKILL.md) | Staggered rollout across a host matrix + post-deploy convergence gate |
 | [zero-config-secret-bootstrap](.agents/skills/zero-config-secret-bootstrap/SKILL.md) | A service self-mints its token on first boot and shares it via a volume |
+| [security-incident-investigation](.agents/skills/security-incident-investigation/SKILL.md) | Layered backdoor hunt on a possibly-compromised Linux host: persistence layers, timestamp forensics, login attribution, evidence preservation, removal vs rebuild |
 
 ### Testing & QA
 
