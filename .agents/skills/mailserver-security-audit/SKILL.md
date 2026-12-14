@@ -81,32 +81,64 @@ action" lines — correct behavior, not filtering.
 **Silent-failure caveat:** fire-and-forget mail vanishes if the stack is down — pair the email
 with a second channel (Telegram bot, log collector, webhook) for redundancy.
 
-### 2. Close-summary email with executed commands (auditd)
+### 2. Close-summary email with executed commands (auditd) + transcript fallback
 
-Install auditd; add rules for every `execve` by root-login sessions only (low noise — daemons
-and container users are excluded automatically by the loginuid match):
+Install auditd; add rules for every `execve` by root-login sessions only (auid=0 — excludes
+daemons and container users; `pam_loginuid` is already in the standard sshd PAM stack and sets
+loginuid on SSH sessions — verify with `cat /proc/self/loginuid` inside a session):
 
 ```
 -a always,exit -F arch=b64 -S execve -F auid=0
 -a always,exit -F arch=b32 -S execve -F auid=0
 ```
-(in `/etc/audit/rules.d/`, loaded with `augenrules --load`; `pam_loginuid` is already in the
-standard sshd PAM stack and sets loginuid on SSH sessions — verify with
-`cat /proc/self/loginuid` inside a session.)
+(in `/etc/audit/rules.d/`, loaded with `augenrules --load`)
 
-Extend the same hook script: on `PAM_TYPE=close_session`, read the open-time epoch from a
-per-session marker file (`/run/<hook>/${PPID}.open` — keyed on the parent sshd PID, which is the
-same process for open and close), extract the window's EXECVE commands from
-`/var/log/audit/audit.log`, and email the summary. Known auditd limits: shell builtins (`echo`,
-`cd`) generate no events; args containing spaces may render hex-encoded.
+Deploy a small close-session worker script plus the PAM wiring. `pam_exec` fires for BOTH open
+and close on the same line — branch on `PAM_TYPE`. The close branch must delegate to a transient
+**system** unit (`systemd-run --unit=<unique> worker args`): at session teardown systemd
+destroys `session-NNN.scope` and kills every process left in it — a plain background subshell
+dies before curl finishes and the close email is silently lost (`trap '' HUP` does NOT protect
+against the cgroup kill). Fallback to `setsid` when systemd-run is unavailable.
 
-**Session transcripts as the always-works fallback:** deploy a ForceCommand session wrapper
-that records interactive sessions and remote commands via `script(1)` into a root-only
-directory, hands the transcript path to the PAM close hook, and appends the last N lines to the
-close email. If auditd ever dies, the transcript section still documents the session.
-Pass-through required for `scp`/`sftp`/`rsync` (detect via `SSH_ORIGINAL_COMMAND`; note the
-sftp subsystem arrives as the sftp-server binary path *with a trailing space* — normalize before
-matching). `-N` tunnel-only sessions break under recording wrappers — documented limitation.
+Requirements, each from a real deployment failure:
+1. **Build the message body before defining the eml path.** Appending a transcript to `$EML`
+   before `$EML` is defined silently writes to an empty string — the email sends without the
+   transcript, nothing errors. Order: compose body → write eml → attach extras → send.
+2. **Session-transcript fallback**: append the last N KB of the session transcript (from the
+   ForceCommand wrapper, see below) to the close email — this is the completeness layer that
+   covers shell builtins, which auditd cannot see (`echo`, `cd` generate no execve events).
+   Strip terminal escape codes (ANSI/OSC) from transcripts before attaching; cap size.
+3. **ForceCommand session wrapper** records transcripts: pass through `scp`/`sftp`/`rsync`
+   (file transfers unrecorded); serve the real `sftp-server` binary for subsystem requests
+   (sftp-mode scp sets `SSH_ORIGINAL_COMMAND` to the sftp-server binary path *plus a trailing
+   space* — normalize trailing whitespace and resolve the real binary, do not exec the string);
+   `eval` (not `exec "$OC"`) for legacy-scp/rsync pass-through (`exec "$OC"` treats the whole
+   string as one program name → "not found"); resolve `internal-sftp` to the real binary too;
+   `-N` tunnel-only sessions break under recording wrappers — documented limitation.
+4. **`PPID` is readonly in shells.** Tests that assign `PPID=` fail before running — hook
+   scripts need an overridable session-key variable for testability; the wrapper keys its
+   transcript marker with its own PPID (the sshd session process), which equals the close
+   hook's PPID — keys match by construction; verify by listing the marker directory.
+5. **Graceful degradation**: if `script(1)` is missing in the wrapper, pass the original
+   command through unrecorded rather than closing the session.
+6. **Inject-test the hook**: fire it with a source string containing embedded CRLF +
+   `Bcc:` injection — assert zero injected headers (control chars stripped from every
+   PAM-provided field).
+7. **Verify end-to-end**: one acceptance session containing BOTH a builtin command (`echo`,
+   invisible to auditd) and an exec'd binary canary; assert the close email shows the binary in
+   the auditd section AND the builtin via the attached transcript.
+
+Email content: close summary = session metadata (host, user, source IP, open time, duration) +
+auditd command list (primary, exec'd binaries) + session transcript section (fallback, covers
+builtins) + fallback note when auditd data is absent.
+
+### 2b. Busy-host reality: kex drops are not host-down
+
+On hosts with heavy SSH brute force, sshd `MaxStartups` **randomly drops new connections at
+kex** ("Connection closed by remote host" mid-handshake) — legitimate connections get caught in
+the lottery. Retry with backoff, and distinguish from host-down by probing non-SSH ports (80/443)
+from a trusted vantage point: other ports answering + SSH kex drops = connection pressure, not
+decommissioning.
 
 ### 3. The backdoor hunt (host layer)
 
@@ -207,6 +239,26 @@ cannot run in a powered-off VM — powering off is a complete channel denial.
 - **Alias double-delivery**: a recipient on multiple aliases gets deduplicated by the platform's
   duplicate sieve — "discard action" log lines are correct behavior, not filtering.
 - **Auditd limits**: shell builtins generate no events; args with spaces may render hex-encoded.
+- **Builtin blindness in acceptance testing**: testing the close-summary with `echo testing`
+  alone proves nothing — builtins are invisible to auditd. Acceptance sessions need one builtin
+  AND one exec'd binary canary, plus the transcript section asserted present.
+- **EML-before-definition ordering**: appending extras to the eml path before the path variable
+  is assigned silently drops them — compose the body first, then attach.
+- **Session-scope teardown kills background work**: at logout, systemd destroys the session
+  cgroup and kills background subshells (HUP trap insufficient). Delegate close-email work to a
+  `systemd-run` transient system unit; `setsid` fallback.
+- **Plausible-name pass-through channels**: sftp subsystem requests carry the sftp-server binary
+  path (with a trailing space) in `SSH_ORIGINAL_COMMAND` — normalize whitespace and resolve the
+  real binary; `exec "$OC"` on the raw string fails as one program name — use `eval` for
+  command pass-through.
+- **MaxStartups kex drops on brute-forced hosts**: heavy SSH brute force + `MaxStartups` =
+  random legitimate-connection drops at kex ("Connection closed by remote host"). Retry with
+  backoff; probe non-SSH ports from a trusted vantage to distinguish host-down from connection
+  pressure.
+- **Provider/panel bans on shared-credential failures**: a wrong password entered for the
+  operator's own platform account from the operator workstation can auto-ban the workstation IP
+  fleet-wide (netfilter warns then bans on threshold). Check the provider ban state and stale
+  browser-saved credentials before assuming SSH problems.
 - **Unanchored globs in wrappers**: a `*sftp-server*` case matches any command *containing* the
   string — your own audit commands become the failure.
 
@@ -217,6 +269,13 @@ cannot run in a powered-off VM — powering off is a complete channel denial.
 - [ ] Injection test passed (CRLF in source fields creates no headers)
 - [ ] Real-login delivery verified to the security alias (postfix status=sent)
 - [ ] Close-summary email with auditd command list verified end-to-end
+- [ ] Close-summary acceptance session contains one builtin (`echo`) and one exec'd binary
+      canary; assert BOTH appear in the received email (auditd list + transcript)
+- [ ] Transcript attached with ANSI/OSC codes stripped and size-capped
+- [ ] Close-email work delegated to a `systemd-run` transient unit (survives session teardown)
+- [ ] ForceCommand wrapper pass-through verified: scp upload (sftp mode), legacy scp -O,
+      rsync, and tunnel-session behavior documented
+- [ ] Hook survives session teardown (systemd-run unit completes after logout)
 - [ ] Session-transcript fallback verified (ForceCommand wrapper + pass-through tests:
       exec, sftp upload, legacy scp, tunnel behavior documented)
 - [ ] Redundant second channel (Telegram/webhook/collector) considered
